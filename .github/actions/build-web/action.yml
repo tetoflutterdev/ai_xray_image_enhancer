@@ -1,0 +1,39 @@
+name: 'Build and Deploy Web'
+description: 'Builds Flutter web with repo base-href and deploys to gh-pages'
+inputs:
+  github-token:
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+        cache: true
+
+    - name: Build Web
+      shell: bash
+      run: |
+        REPO_NAME=${GITHUB_REPOSITORY#*/}
+        flutter pub get
+        flutter build web --release --base-href "/$REPO_NAME/"
+        cd build/web && zip -r "../../${REPO_NAME}-web.zip" .
+
+    - name: Deploy to GitHub Pages
+      uses: peaceiris/actions-gh-pages@v4
+      with:
+        github_token: ${{ inputs.github-token }}
+        publish_dir: ./build/web
+
+    - name: Upload Web Zip to Release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        REPO_NAME=${GITHUB_REPOSITORY#*/}
+        for i in 1 2 3; do
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest Build" --notes "Automated multi-platform release" 2>/dev/null || true
+          if gh release upload latest "${REPO_NAME}-web.zip" --clobber; then break; fi
+          sleep 4
+        done

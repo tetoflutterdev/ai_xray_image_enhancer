@@ -1,0 +1,54 @@
+name: 'Build and Release APK'
+description: 'Auto-detects Java version for AGP/Gradle and uploads release APK'
+inputs:
+  github-token:
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: Detect Required Java Version
+      id: java-ver
+      shell: bash
+      run: |
+        if grep -Eq "gradle-(9\.|8\.1[0-9])" android/gradle/wrapper/gradle-wrapper.properties 2>/dev/null || \
+           grep -Eq 'com\.android\.application.*"(9\.|8\.[7-9])' android/settings.gradle* android/build.gradle* 2>/dev/null; then
+          echo "version=21" >> $GITHUB_OUTPUT
+        else
+          echo "version=17" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Setup Java ${{ steps.java-ver.outputs.version }}
+      uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: ${{ steps.java-ver.outputs.version }}
+
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+        cache: true
+
+    - name: Build APK
+      shell: bash
+      run: |
+        REPO_NAME=${GITHUB_REPOSITORY#*/}
+        flutter pub get
+        flutter build apk --release
+        cp build/app/outputs/flutter-apk/app-release.apk "${REPO_NAME}.apk"
+
+    - name: Upload APK to Latest Release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        REPO_NAME=${GITHUB_REPOSITORY#*/}
+        SHORT_SHA=${GITHUB_SHA::7}
+        for i in 1 2 3; do
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest Build ($SHORT_SHA)" --notes "Automated multi-platform release" 2>/dev/null || true
+          if gh release upload latest "${REPO_NAME}.apk" --clobber; then
+            gh release edit latest --title "Latest Build ($SHORT_SHA)" 2>/dev/null || true
+            break
+          fi
+          sleep 4
+        done

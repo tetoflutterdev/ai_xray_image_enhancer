@@ -1,0 +1,31 @@
+name: 'Build Windows Desktop'
+inputs:
+  github-token:
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Flutter
+      uses: subosito/flutter-action@v2
+      with:
+        channel: 'stable'
+        cache: true
+
+    - name: Build & Package Windows
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        $repo = $env:GITHUB_REPOSITORY.Split('/')[1]
+        flutter pub get
+        flutter build windows --release
+        Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "$repo-windows.zip" -Force
+        for ($i = 1; $i -le 3; $i++) {
+          gh release view latest 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create latest --title "Latest Build" --notes "Automated multi-platform release" 2>$null
+          }
+          gh release upload latest "$repo-windows.zip" --clobber
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep -Seconds 4
+        }

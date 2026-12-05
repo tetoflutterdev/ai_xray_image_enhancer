@@ -1,0 +1,61 @@
+name: Build & Release Multi-Platform
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - 'assets/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web:
+    name: Build & Deploy Web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build & Deploy Web
+        uses: ./.github/actions/build-web
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  build-apk:
+    name: Build & Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build & Release APK
+        uses: ./.github/actions/build-apk
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  build-windows:
+    name: Build Windows Desktop
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build Windows Desktop
+        uses: ./.github/actions/build-windows
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  build-linux:
+    name: Build Linux Desktop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build Linux Desktop
+        uses: ./.github/actions/build-linux
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
