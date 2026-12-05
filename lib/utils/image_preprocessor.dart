@@ -21,6 +21,13 @@ class LetterboxInput {
   });
 }
 
+class TensorPrepareRequest {
+  final Uint8List imageBytes;
+  final int targetSize;
+
+  const TensorPrepareRequest(this.imageBytes, this.targetSize);
+}
+
 class ImagePreprocessor {
   ImagePreprocessor._();
 
@@ -147,14 +154,14 @@ class ImagePreprocessor {
     return Uint8List.fromList(img.encodePng(enhanced));
   }
 
-  /// تجهيز الصورة الأصلية الخام بصيغة BCHW [1, 3, 640, 640] مع Letterbox Padding (114)
-  static LetterboxInput prepareYoloInputBchw(Uint8List imageBytes) {
-    const int targetSize = AppConstants.inputSize;
+  /// تجهيز الصورة بصيغة BCHW [1, 3, targetSize, targetSize] مع Letterbox Padding لموديلات YOLO
+  static LetterboxInput prepareYoloInputBchw(TensorPrepareRequest req) {
+    final int targetSize = req.targetSize;
     const double divisor = AppConstants.normDivisor;
 
-    final decoded = img.decodeImage(imageBytes);
+    final decoded = img.decodeImage(req.imageBytes);
     if (decoded == null) {
-      throw ArgumentError('تعذر فك تشفير الصورة لإدخالها إلى النموذج.');
+      throw ArgumentError('تعذر فك تشفير الصورة.');
     }
 
     final origW = decoded.width;
@@ -172,13 +179,11 @@ class ImagePreprocessor {
       interpolation: img.Interpolation.linear,
     );
 
-    // خلفية رمادية 114 مطابقة لتدريب Ultralytics YOLO11
     final canvas =
         img.Image(width: targetSize, height: targetSize, numChannels: 3);
     img.fill(canvas, color: img.ColorRgb8(114, 114, 114));
     img.compositeImage(canvas, resized, dstX: padX, dstY: padY);
 
-    // بناء مصفوفة [1, 3, 640, 640] (Channels-First / BCHW)
     final tensor = List.generate(
       1,
       (_) => List.generate(
@@ -205,6 +210,45 @@ class ImagePreprocessor {
       resizedH: newH,
       padX: padX,
       padY: padY,
+    );
+  }
+
+  /// تجهيز الصورة بصيغة BCHW [1, 3, 224, 224] لموديلات التصنيف (DenseNet121 / Router)
+  static List<List<List<List<double>>>> prepareClassifierInputBchw(
+    TensorPrepareRequest req,
+  ) {
+    final int targetSize = req.targetSize;
+    const double divisor = AppConstants.normDivisor;
+
+    final decoded = img.decodeImage(req.imageBytes);
+    if (decoded == null) {
+      throw ArgumentError('تعذر فك تشفير الصورة.');
+    }
+
+    final resized = img.copyResize(
+      decoded,
+      width: targetSize,
+      height: targetSize,
+      interpolation: img.Interpolation.linear,
+    );
+
+    return List.generate(
+      1,
+      (_) => List.generate(
+        3,
+        (c) => List.generate(
+          targetSize,
+          (y) => List.generate(
+            targetSize,
+            (x) {
+              final pixel = resized.getPixel(x, y);
+              final num channelVal =
+                  c == 0 ? pixel.r : (c == 1 ? pixel.g : pixel.b);
+              return channelVal / divisor;
+            },
+          ),
+        ),
+      ),
     );
   }
 }

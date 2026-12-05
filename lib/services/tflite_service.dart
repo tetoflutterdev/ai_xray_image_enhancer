@@ -52,140 +52,179 @@ class _DrawOverlayRequest {
 }
 
 class TfliteService {
-  Interpreter? _interpreter;
-  String _activeBackend = 'Not Initialized';
+  final Map<XrayCategory, Interpreter> _interpreters = {};
+  final Map<XrayCategory, String> _backends = {};
+  final Set<XrayCategory> _unavailableModels = {};
 
-  String get activeBackend => _activeBackend;
-  bool get isLoaded => _interpreter != null;
+  String get activeBackend =>
+      _backends[XrayCategory.boneFracture] ?? 'Multi-Specialist Ready';
 
+  /// تهيئة مبدئية للموديل الأساسي عند تشغيل التطبيق
   Future<void> initialize() async {
-    if (_interpreter != null) return;
+    await _getOrLoadInterpreter(XrayCategory.boneFracture);
+  }
 
-    // 1. تفعيل GPU Delegate (مدعوم الآن بعد إزالة Dynamic Tensors)
+  Future<Interpreter?> _getOrLoadInterpreter(XrayCategory category) async {
+    if (_interpreters.containsKey(category)) {
+      return _interpreters[category];
+    }
+    if (_unavailableModels.contains(category)) {
+      return null;
+    }
+
+    final config = AppConstants.specialistConfigs[category];
+    if (config == null) return null;
+
+    // 1. محاولة تفعيل GPU Delegate أولاً
     try {
       final gpuOptions = InterpreterOptions()..threads = 2;
-
       if (Platform.isAndroid) {
-        final gpuDelegate = GpuDelegateV2();
-        gpuOptions.addDelegate(gpuDelegate);
-        _interpreter = await Interpreter.fromAsset(
-          AppConstants.modelPath,
+        gpuOptions.addDelegate(GpuDelegateV2());
+        final interp = await Interpreter.fromAsset(
+          config.modelPath,
           options: gpuOptions,
         );
-        _activeBackend = 'Android GPU Delegate';
-        _logSpecs();
-        return;
+        _interpreters[category] = interp;
+        _backends[category] = 'Android GPU Delegate';
+        return interp;
       } else if (Platform.isIOS) {
-        final metalDelegate = GpuDelegate();
-        gpuOptions.addDelegate(metalDelegate);
-        _interpreter = await Interpreter.fromAsset(
-          AppConstants.modelPath,
+        gpuOptions.addDelegate(GpuDelegate());
+        final interp = await Interpreter.fromAsset(
+          config.modelPath,
           options: gpuOptions,
         );
-        _activeBackend = 'iOS Metal GPU Delegate';
-        _logSpecs();
-        return;
+        _interpreters[category] = interp;
+        _backends[category] = 'iOS Metal GPU Delegate';
+        return interp;
       }
     } catch (e) {
       if (kDebugMode) {
-        debugPrint('GPU Delegate fallback to CPU due to: $e');
+        debugPrint('[${category.name}] GPU fallback to CPU: $e');
       }
     }
 
-    // 2. الرجوع الآمن إلى CPU
+    // 2. الرجوع إلى CPU
     try {
-      final threadCount = math.min(4, Platform.numberOfProcessors);
-      final cpuOptions = InterpreterOptions()..threads = threadCount;
-
-      _interpreter = await Interpreter.fromAsset(
-        AppConstants.modelPath,
+      final threads = math.min(4, Platform.numberOfProcessors);
+      final cpuOptions = InterpreterOptions()..threads = threads;
+      final interp = await Interpreter.fromAsset(
+        config.modelPath,
         options: cpuOptions,
       );
-      _activeBackend = 'CPU ($threadCount threads)';
-      _logSpecs();
+      _interpreters[category] = interp;
+      _backends[category] = 'CPU ($threads threads)';
+      return interp;
     } catch (e) {
-      _activeBackend = 'CPU Ready (Specialist Standby)';
+      _unavailableModels.add(category);
+      _backends[category] = 'بانتظار ملف الموديل';
       if (kDebugMode) {
-        debugPrint('TFLite model load notice: $e');
+        debugPrint(
+            '[${category.name}] Model file not found at ${config.modelPath}: $e');
       }
+      return null;
     }
   }
 
-  void _logSpecs() {
-    if (_interpreter == null || !kDebugMode) return;
-    final inT = _interpreter!.getInputTensor(0);
-    final outT = _interpreter!.getOutputTensor(0);
-    debugPrint('FracAtlas Input  -> shape: ${inT.shape}, type: ${inT.type}');
-    debugPrint('FracAtlas Output -> shape: ${outT.shape}, type: ${outT.type}');
-  }
-
-  /// توجيه الحالة إلى الموديل المتخصص وتشغيل الاستنتاج
+  /// تشغيل الموديل المتخصص المناسب للحالة المختارة
   Future<SpecialistDiagnosisOutput> diagnoseCase(XrayCase xrayCase) async {
-    if (_interpreter == null) {
-      await initialize();
-    }
-
     final sw = Stopwatch()..start();
+    final config = AppConstants.specialistConfigs[xrayCase.category]!;
+    final interpreter = await _getOrLoadInterpreter(xrayCase.category);
+
     final rawBytes = await File(xrayCase.originalImagePath).readAsBytes();
     final enhancedBytes = await File(xrayCase.enhancedImagePath).readAsBytes();
 
     final findings = <CaseFinding>[];
     Uint8List resultImage = enhancedBytes;
     double maxConf = 0.0;
+    final backendLabel = _backends[xrayCase.category] ?? 'Standby';
 
-    if (xrayCase.category == XrayCategory.boneFracture &&
-        _interpreter != null) {
-      // 1. تجهيز الصورة الأصلية الخام بصيغة BCHW [1, 3, 640, 640] مع Letterbox Padding
-      final letterbox = await compute(
-        ImagePreprocessor.prepareYoloInputBchw,
-        rawBytes,
-      );
-
-      // 2. تجهيز مصفوفة الإخراج [1, 8, 8400] (Channels-First)
-      final outputShape = _interpreter!.getOutputTensor(0).shape;
-      final dynamic outputBuffer = _createZeroBuffer(outputShape);
-
-      _interpreter!.run(letterbox.tensor, outputBuffer);
-
-      // 3. فك تشفير المصفوفة وعكس إحداثيات Letterbox
-      final rawBoxes = _decodeChannelsFirstOutput(
-        outputBuffer: outputBuffer,
-        shape: outputShape,
-        letterbox: letterbox,
-        confThreshold: AppConstants.confidenceThreshold,
-        onMaxConfidence: (val) => maxConf = val,
-      );
-
-      final filtered = _applyNms(rawBoxes, AppConstants.iouThreshold);
-
-      if (kDebugMode) {
-        debugPrint(
-          'FracAtlas Inference -> Backend: $_activeBackend | MaxConf: ${(maxConf * 100).toStringAsFixed(1)}% | Detections: ${filtered.length}',
-        );
-      }
-
-      if (filtered.isNotEmpty) {
-        resultImage = await compute(
-          _drawDetectionsIsolate,
-          _DrawOverlayRequest(enhancedBytes, filtered),
+    if (interpreter != null) {
+      if (config.taskType == ModelTaskType.yoloDetection) {
+        // مسار موديلات الكشف الموضعي YOLO11 (كسور، أورام، عمود فقري، أسنان)
+        final letterbox = await compute(
+          ImagePreprocessor.prepareYoloInputBchw,
+          TensorPrepareRequest(rawBytes, config.inputSize),
         );
 
-        for (final box in filtered) {
-          final arabicTitle =
-              AppConstants.classArabicNames[box.label] ?? box.label;
-          final severity = _determineSeverity(box.label, box.confidence);
-          final locationDesc = _describeAnatomicalRegion(
-            (box.left + box.right) / 2.0,
-            (box.top + box.bottom) / 2.0,
+        final outputShape = interpreter.getOutputTensor(0).shape;
+        final dynamic outputBuffer = _create3DBuffer(outputShape);
+        interpreter.run(letterbox.tensor, outputBuffer);
+
+        final rawBoxes = _decodeYoloChannelsFirst(
+          outputBuffer: outputBuffer,
+          shape: outputShape,
+          letterbox: letterbox,
+          config: config,
+          onMaxConfidence: (val) => maxConf = val,
+        );
+
+        final filtered = _applyNms(rawBoxes, config.iouThreshold);
+
+        if (filtered.isNotEmpty) {
+          resultImage = await compute(
+            _drawDetectionsIsolate,
+            _DrawOverlayRequest(enhancedBytes, filtered),
           );
+
+          for (final box in filtered) {
+            final arabicTitle =
+                config.arabicDescriptions[box.label] ?? box.label;
+            final region = _describeAnatomicalRegion(
+              (box.left + box.right) / 2.0,
+              (box.top + box.bottom) / 2.0,
+            );
+            findings.add(
+              CaseFinding(
+                title: arabicTitle,
+                severity:
+                    box.confidence >= 0.50 ? 'مرتفع الخطورة' : 'متوسط الخطورة',
+                confidence: box.confidence,
+                notes:
+                    'تم تحديد (${box.label}) في $region بنسبة ثقة ${(box.confidence * 100).toStringAsFixed(1)}%.',
+              ),
+            );
+          }
+        }
+      } else {
+        // مسار موديلات التصنيف المرضي المتعدد (DenseNet-121 لأشعة الصدر)
+        final inputTensor = await compute(
+          ImagePreprocessor.prepareClassifierInputBchw,
+          TensorPrepareRequest(rawBytes, config.inputSize),
+        );
+
+        final outputShape = interpreter.getOutputTensor(0).shape;
+        final numClasses = outputShape.last;
+        final outputBuffer =
+            List.generate(1, (_) => List<double>.filled(numClasses, 0.0));
+
+        interpreter.run(inputTensor, outputBuffer);
+
+        final probs = outputBuffer[0];
+        final rankedIndices = List<int>.generate(probs.length, (i) => i)
+          ..sort((a, b) => probs[b].compareTo(probs[a]));
+
+        if (rankedIndices.isNotEmpty) {
+          maxConf = probs[rankedIndices.first];
+        }
+
+        for (final idx in rankedIndices) {
+          final score = probs[idx];
+          if (score < config.confidenceThreshold) continue;
+          if (idx >= config.labels.length) continue;
+
+          final rawLabel = config.labels[idx];
+          final arabicTitle = config.arabicDescriptions[rawLabel] ?? rawLabel;
 
           findings.add(
             CaseFinding(
               title: arabicTitle,
-              severity: severity,
-              confidence: box.confidence,
+              severity: score >= 0.72
+                  ? 'مؤشر قوي'
+                  : (score >= 0.58 ? 'متوسط الاحتمالية' : 'مشتبه به'),
+              confidence: score,
               notes:
-                  'تم رصد (${box.label}) في $locationDesc بنسبة ثقة ${(box.confidence * 100).toStringAsFixed(1)}%.',
+                  'رصدت الشبكة العصبية مؤشرات إشعاعية متوافقة مع ($rawLabel) بنسبة احتمال ${(score * 100).toStringAsFixed(1)}%.',
             ),
           );
         }
@@ -194,42 +233,87 @@ class TfliteService {
 
     sw.stop();
 
+    // في حال عدم وجود نتائج تتجاوز العتبة أو انتظار ملف الموديل
     if (findings.isEmpty) {
+      final isModelMissing = interpreter == null;
       findings.add(
         CaseFinding(
-          title: xrayCase.category == XrayCategory.boneFracture
-              ? 'لم يتم رصد كسر أو خلع يتجاوز العتبة (${(AppConstants.confidenceThreshold * 100).toInt()}%)'
-              : 'تقييم مبدئي لقسم ${xrayCase.category.shortLabel}',
-          severity: 'سليم مبدئياً / للمراجعة',
+          title: isModelMissing
+              ? 'الموديل المتخصص بانتظار إضافة ملف الأوزان'
+              : 'لم يتم رصد مؤشرات مرضية تتجاوز العتبة (${(config.confidenceThreshold * 100).toInt()}%)',
+          severity: isModelMissing ? 'وضع الاستعداد' : 'سليم مبدئياً',
           confidence: maxConf > 0 ? maxConf : xrayCase.classificationConfidence,
-          notes: maxConf > 0
-              ? 'أعلى مؤشر رصده الموديل بلغ ${(maxConf * 100).toStringAsFixed(1)}%، تم تحسين الصورة بـ CLAHE للفحص البصري.'
-              : 'تم توجيه الصورة إلى مسار (${xrayCase.category.specialistModelName}) وتطبيق معالجة CLAHE.',
+          notes: isModelMissing
+              ? 'يرجى وضع ملف (${config.modelPath}) لتفعيل التشخيص الآلي لهذا القسم. صورة CLAHE جاهزة للفحص البصري.'
+              : 'أعلى مؤشر سجله الموديل (${config.displayName}) بلغ ${(maxConf * 100).toStringAsFixed(1)}%.',
         ),
       );
     }
 
-    final report = _buildStructuredMedicalReport(
+    final report = _buildSpecialtyReport(
       xrayCase: xrayCase,
+      config: config,
       findings: findings,
+      backendLabel: backendLabel,
       inferenceMs: sw.elapsedMilliseconds,
-      maxConf: maxConf,
+      isModelLoaded: interpreter != null,
     );
 
     return SpecialistDiagnosisOutput(
       annotatedImageBytes: resultImage,
       findings: findings,
       detailedReport: report,
-      modelUsed: 'FracAtlas-YOLO11n ($_activeBackend)',
+      modelUsed: '${config.displayName} ($backendLabel)',
       inferenceMs: sw.elapsedMilliseconds,
     );
   }
 
-  String _determineSeverity(String label, double confidence) {
-    if (label == 'messed_up_angle' || label == 'fracture') {
-      return confidence >= 0.45 ? 'مرتفع الخطورة' : 'متوسط الخطورة';
+  String _buildSpecialtyReport({
+    required XrayCase xrayCase,
+    required SpecialistModelConfig config,
+    required List<CaseFinding> findings,
+    required String backendLabel,
+    required int inferenceMs,
+    required bool isModelLoaded,
+  }) {
+    final buffer = StringBuffer();
+    buffer.writeln('1. بيانات المريض والتوجيه التخصصي:');
+    buffer.writeln(
+        '• المريض: ${xrayCase.patientName} | العمر: ${xrayCase.patientAge} سنة.');
+    buffer.writeln('• القسم الطبي: ${xrayCase.category.arabicTitle}.');
+    buffer.writeln(
+        '• الموديل المستخدم: ${config.displayName} | المحرك: $backendLabel (${inferenceMs}ms).');
+    buffer.writeln('');
+    buffer.writeln('2. النتائج والملاحظات الإشعاعية:');
+    for (final f in findings) {
+      final pct = (f.confidence * 100).toStringAsFixed(1);
+      buffer.writeln('• ${f.title} [${f.severity} - $pct%]: ${f.notes}');
     }
-    return 'مؤشر موضعي';
+    buffer.writeln('');
+    buffer.writeln('3. التوصية الطبية:');
+    if (!isModelLoaded) {
+      buffer.writeln(
+          '• تنبيه تقني: لم يتم العثور على الملف (${config.modelPath}) داخل الحزمة بعد.');
+    }
+    buffer.writeln(_getClinicalAdviceForCategory(xrayCase.category));
+    buffer.writeln(
+        '• هذا التقرير أداة مساعدة للفرز الطبي ولا يُغني عن التشخيص النهائي لاستشاري الأشعة.');
+    return buffer.toString().trim();
+  }
+
+  String _getClinicalAdviceForCategory(XrayCategory category) {
+    switch (category) {
+      case XrayCategory.boneFracture:
+        return '• في حال وجود اشتباه بكسر أو خلع مفصلي، يُوصى بتثبيت الطرف وتقييم الحالة لدى أخصائي جراحة العظام.';
+      case XrayCategory.chest:
+        return '• يُوصى بمقارنة نتائج فحص الرئة مع الأعراض التنفسية ونسبة تشبع الأكسجين (SpO2) والفحص السريري.';
+      case XrayCategory.tumor:
+        return '• عند رصد أي كتلة أو تآكل عظمي، يُوصى باستكمال الفحص بالرنين المغناطيسي (MRI) أو الأشعة المقطعية (CT).';
+      case XrayCategory.spine:
+        return '• يُنصح بتقييم استقامة الفقرات والغضاريف ومطابقتها مع الفحص العصبي للمريض.';
+      case XrayCategory.dental:
+        return '• يُنصح بمراجعة طبيب الأسنان المختص لتحديد خطة العلاج التحفظي أو الجراحي للسن المصاب.';
+    }
   }
 
   String _describeAnatomicalRegion(double centerX, double centerY) {
@@ -242,35 +326,7 @@ class TfliteService {
     return '$vertical $horizontal من الصورة';
   }
 
-  String _buildStructuredMedicalReport({
-    required XrayCase xrayCase,
-    required List<CaseFinding> findings,
-    required int inferenceMs,
-    required double maxConf,
-  }) {
-    final buffer = StringBuffer();
-    buffer.writeln('1. بيانات الفحص والتوجيه:');
-    buffer.writeln(
-        '• المريض: ${xrayCase.patientName} | العمر: ${xrayCase.patientAge} سنة.');
-    buffer.writeln('• التصنيف المعتمد: ${xrayCase.category.arabicTitle}.');
-    buffer.writeln(
-        '• الموديل المتخصص: FracAtlas-YOLO11n | المحرك: $_activeBackend (${inferenceMs}ms).');
-    buffer.writeln('');
-    buffer.writeln('2. الملاحظات الإشعاعية (Radiological Findings):');
-    for (final f in findings) {
-      final pct = (f.confidence * 100).toStringAsFixed(1);
-      buffer.writeln('• ${f.title} [${f.severity} - ثقة $pct%]: ${f.notes}');
-    }
-    buffer.writeln('');
-    buffer.writeln('3. التوصية الطبية والتقنية:');
-    buffer.writeln(
-        '• تم تمرير الصورة الخام [1×3×640×640] للموديل وعرض النتائج على نسخة CLAHE المحسّنة.');
-    buffer.writeln(
-        '• يُنصح بمطابقة مواضع التحديد مع الفحص السريري ومراجعة استشاري العظام والأشعة.');
-    return buffer.toString().trim();
-  }
-
-  dynamic _createZeroBuffer(List<int> shape) {
+  dynamic _create3DBuffer(List<int> shape) {
     if (shape.length == 3) {
       return List.generate(
         shape[0],
@@ -283,17 +339,16 @@ class TfliteService {
     throw UnsupportedError('شكل مخرجات غير مدعوم: $shape');
   }
 
-  List<DetectionBox> _decodeChannelsFirstOutput({
+  List<DetectionBox> _decodeYoloChannelsFirst({
     required dynamic outputBuffer,
     required List<int> shape,
     required LetterboxInput letterbox,
-    required double confThreshold,
+    required SpecialistModelConfig config,
     required void Function(double) onMaxConfidence,
   }) {
     final boxes = <DetectionBox>[];
     if (shape.length != 3) return boxes;
 
-    // الموديل يُخرج [1, 8, 8400] (Channels-First: shape[1] = 8, shape[2] = 8400)
     final bool isChannelsFirst = shape[1] < shape[2];
     final int numChannels = isChannelsFirst ? shape[1] : shape[2];
     final int numAnchors = isChannelsFirst ? shape[2] : shape[1];
@@ -314,7 +369,6 @@ class TfliteService {
           ? (outputBuffer[0][3][i] as num).toDouble()
           : (outputBuffer[0][i][3] as num).toDouble();
 
-      // تحويل الإحداثيات إلى نطاق البكسل 0..640 إذا كانت مطبعة 0..1
       final bool isNorm = cx <= 1.5 && cy <= 1.5 && w <= 1.5 && h <= 1.5;
       final double mul = isNorm ? letterbox.targetSize.toDouble() : 1.0;
 
@@ -341,12 +395,9 @@ class TfliteService {
         }
       }
 
-      if (bestScore > maxScoreSeen) {
-        maxScoreSeen = bestScore;
-      }
+      if (bestScore > maxScoreSeen) maxScoreSeen = bestScore;
 
-      if (bestScore >= confThreshold) {
-        // عكس إزاحة Letterbox Padding للعودة لإحداثيات الصورة الأصلية [0.0, 1.0]
+      if (bestScore >= config.confidenceThreshold) {
         final pxLeft = cx - w / 2.0;
         final pxTop = cy - h / 2.0;
         final pxRight = cx + w / 2.0;
@@ -363,8 +414,8 @@ class TfliteService {
 
         if (right <= left || bottom <= top) continue;
 
-        final label = bestClass < AppConstants.classLabels.length
-            ? AppConstants.classLabels[bestClass]
+        final label = bestClass < config.labels.length
+            ? config.labels[bestClass]
             : 'class_$bestClass';
 
         boxes.add(
@@ -436,12 +487,13 @@ class TfliteService {
       final y2 =
           (box.bottom * canvas.height).round().clamp(0, canvas.height - 1);
 
-      // تمييز اللون حسب نوع الإصابة
       final boxColor = switch (box.label) {
-        'messed_up_angle' => img.ColorRgba8(255, 165, 0, 255), // برتقالي للخلع
-        'line' => img.ColorRgba8(0, 212, 255, 255), // سماوي للشرخ الخطي
-        'angle' => img.ColorRgba8(167, 139, 250, 255), // بنفسجي للانحراف
-        _ => img.ColorRgba8(255, 90, 95, 255), // أحمر مرجاني للكسر
+        'messed_up_angle' ||
+        'malignant_tumor' =>
+          img.ColorRgba8(255, 90, 95, 255),
+        'line' || 'benign_tumor' => img.ColorRgba8(0, 212, 255, 255),
+        'angle' => img.ColorRgba8(167, 139, 250, 255),
+        _ => img.ColorRgba8(16, 185, 129, 255),
       };
 
       img.drawRect(
@@ -483,7 +535,9 @@ class TfliteService {
   }
 
   void dispose() {
-    _interpreter?.close();
-    _interpreter = null;
+    for (final interpreter in _interpreters.values) {
+      interpreter.close();
+    }
+    _interpreters.clear();
   }
 }
