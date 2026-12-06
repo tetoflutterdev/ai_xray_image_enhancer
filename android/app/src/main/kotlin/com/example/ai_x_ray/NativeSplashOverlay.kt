@@ -27,7 +27,7 @@ class NativeSplashOverlay(
 
     private val members = listOf(
         MemberEntry("Shahd Helmy Moawad Abdelmoaty Elabd", "10251380", -1f, -1f), // أعلى اليسار
-        MemberEntry("Raham riza salah Elhalfawy ", "10251123", 1f, -1f),           // أعلى اليمين
+        MemberEntry("Rahma Rizk  salah Elhalfawy", "10251123", 1f, -1f),           // أعلى اليمين
         MemberEntry("Menna Raafat Megahed Zahran", "10251074", -1f, 0f),           // منتصف اليسار
         MemberEntry("Nada abdelgelel Mohamed Farouk elsonbaty ", "10251107", -1f, 1f),       // أسفل اليسار
     )
