@@ -1,4 +1,4 @@
-name: ai_xray_image_enhancer
+name: ai_x_ray
 description: On-device X-ray CLAHE enhancement and YOLO11 fracture detection in Flutter.
 publish_to: 'none'
 version: 1.0.0+1

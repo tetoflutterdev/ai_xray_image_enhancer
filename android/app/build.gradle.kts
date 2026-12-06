@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.ai_xray_image_enhancer"
+    namespace = "com.example.ai_x_ray"
     compileSdk = maxOf(flutter.compileSdkVersion, 34)
     ndkVersion = flutter.ndkVersion
 
@@ -15,7 +15,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.ai_xray_image_enhancer"
+        applicationId = "com.example.ai_x_ray"
         minSdk = flutter.minSdkVersion
         targetSdk = maxOf(flutter.targetSdkVersion, 34)
         versionCode = flutter.versionCode

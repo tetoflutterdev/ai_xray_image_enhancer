@@ -11,7 +11,6 @@ class SpecialistModelConfig {
   final String modelPath;
   final ModelTaskType taskType;
   final int inputSize;
-  final bool isInputChannelsFirst;
   final double confidenceThreshold;
   final double iouThreshold;
   final List<String> labels;
@@ -23,7 +22,6 @@ class SpecialistModelConfig {
     required this.modelPath,
     required this.taskType,
     required this.inputSize,
-    this.isInputChannelsFirst = true,
     required this.confidenceThreshold,
     this.iouThreshold = 0.45,
     required this.labels,
@@ -34,22 +32,21 @@ class SpecialistModelConfig {
 class AppConstants {
   AppConstants._();
 
-  static const String appName = 'X-Ray Fracture Studio';
+  static const String appName = 'X-Ray ER Triage Studio';
 
-  // موديل المرحلة الأولى (تصنيف نوع الأشعة تلقائياً)
+  // موديل التوجيه الثنائي الاختياري (عظام vs صدر)
   static const String routerModelPath =
       'assets/models/xray_modality_router.tflite';
   static const int routerInputSize = 224;
 
   static const double normDivisor = 255.0;
 
-  // إعدادات خوارزمية CLAHE (للعرض البصري فقط)
+  // إعدادات CLAHE للعرض البصري
   static const int claheTileGridSize = 8;
   static const double claheClipLimit = 2.0;
 
-  // سجل الموديلات المتخصصة لكل حالة
+  // سجل الموديلين المعتمدين في الإصدار الثالث
   static const Map<XrayCategory, SpecialistModelConfig> specialistConfigs = {
-    // 1. العظام والكسور (FracAtlas YOLO11 - جاهز ويعمل لديك)
     XrayCategory.boneFracture: SpecialistModelConfig(
       category: XrayCategory.boneFracture,
       displayName: 'FracAtlas-YOLO11n',
@@ -65,11 +62,9 @@ class AppConstants {
         'messed_up_angle': 'خلع / تشوه مفصلي حاد (Severe Dislocation)',
       },
     ),
-
-    // 2. أشعة الصدر والرئتين (DenseNet-121 - 18 حالة مرضية)
     XrayCategory.chest: SpecialistModelConfig(
       category: XrayCategory.chest,
-      displayName: 'TorchXRayVision-DenseNet121',
+      displayName: 'DenseNet121-Chest',
       modelPath: 'assets/models/chest_densenet121.tflite',
       taskType: ModelTaskType.multiLabelClassification,
       inputSize: 224,
@@ -113,66 +108,6 @@ class AppConstants {
         'Fracture': 'كسر في أضلاع القفص الصدري (Rib Fracture)',
         'Lung Opacity': 'عتامة رئوية (Lung Opacity)',
         'Enlarged Cardiomediastinum': 'اتساع المنصف القلبي',
-      },
-    ),
-
-    // 3. فحص الأورام والكتل العظمية (BTXRD YOLO11)
-    XrayCategory.tumor: SpecialistModelConfig(
-      category: XrayCategory.tumor,
-      displayName: 'BTXRD-Oncology-YOLO11',
-      modelPath: 'assets/models/tumor_btxrd_yolo11.tflite',
-      taskType: ModelTaskType.yoloDetection,
-      inputSize: 640,
-      confidenceThreshold: 0.25,
-      labels: ['benign_tumor', 'malignant_tumor', 'bone_lesion'],
-      arabicDescriptions: {
-        'benign_tumor': 'كتلة / ورم حميد محتمل (Benign Tumor)',
-        'malignant_tumor': 'آفة ورمية عالية الخطورة (Malignant Tumor)',
-        'bone_lesion': 'تآكل أو آفة نسيجية بالعظم (Bone Lesion)',
-      },
-    ),
-
-    // 4. العمود الفقري والمفاصل (Spine YOLO11)
-    XrayCategory.spine: SpecialistModelConfig(
-      category: XrayCategory.spine,
-      displayName: 'SpineXR-YOLO11',
-      modelPath: 'assets/models/spine_yolo11_detector.tflite',
-      taskType: ModelTaskType.yoloDetection,
-      inputSize: 640,
-      confidenceThreshold: 0.25,
-      labels: [
-        'disc_narrowing',
-        'osteophyte',
-        'spondylolisthesis',
-        'vertebral_fracture',
-      ],
-      arabicDescriptions: {
-        'disc_narrowing': 'ضيق في المسافة الغضروفية بين الفقرات',
-        'osteophyte': 'نتوءات عظمية / خشونة فقرات (Osteophyte)',
-        'spondylolisthesis': 'انزلاق فقاري (Spondylolisthesis)',
-        'vertebral_fracture': 'كسر انضغاطي بالفقرة (Vertebral Fracture)',
-      },
-    ),
-
-    // 5. أشعة الأسنان والفكين (Dental Panoramic YOLO11)
-    XrayCategory.dental: SpecialistModelConfig(
-      category: XrayCategory.dental,
-      displayName: 'DentalPanoramic-YOLO11',
-      modelPath: 'assets/models/dental_yolo11_detector.tflite',
-      taskType: ModelTaskType.yoloDetection,
-      inputSize: 640,
-      confidenceThreshold: 0.25,
-      labels: [
-        'caries',
-        'impacted_tooth',
-        'periapical_lesion',
-        'root_canal_issue',
-      ],
-      arabicDescriptions: {
-        'caries': 'تسوس عميق بالسن (Dental Caries)',
-        'impacted_tooth': 'ضرس / سن مطمور (Impacted Tooth)',
-        'periapical_lesion': 'خراج / التهاب ذروي حول الجذر',
-        'root_canal_issue': 'مشكلة في حشو العصب / الجذور',
       },
     ),
   };

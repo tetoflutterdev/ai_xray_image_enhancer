@@ -34,13 +34,8 @@ class ModalityClassifierService {
         AppConstants.routerModelPath,
         options: options,
       );
-      if (kDebugMode) {
-        debugPrint('Stage-1 Modality Router TFLite loaded successfully.');
-      }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('Modality Router using heuristic fallback ($e)');
-      }
+    } catch (_) {
+      // يعمل تلقائياً بالمحلل الهندسي الثنائي إذا لم يتوفر ملف Router
     }
   }
 
@@ -49,7 +44,6 @@ class ModalityClassifierService {
   ) async {
     await _ensureRouterLoaded();
 
-    // 1. إذا كان موديل التوجيه TFLite متوفراً في assets/models/
     if (_routerInterpreter != null) {
       try {
         final input = await compute(
@@ -74,7 +68,6 @@ class ModalityClassifierService {
           }
         }
 
-        // تحويل Logits إلى Softmax إذا لم تكن مطبعة
         double prob = bestScore;
         if (bestScore < 0.0 || bestScore > 1.0) {
           final exps = scores.map((s) => math.exp(s - bestScore)).toList();
@@ -82,35 +75,29 @@ class ModalityClassifierService {
           prob = exps[bestIdx] / sumExp;
         }
 
-        final category = bestIdx < XrayCategory.values.length
-            ? XrayCategory.values[bestIdx]
-            : XrayCategory.boneFracture;
+        final category =
+            bestIdx == 1 ? XrayCategory.chest : XrayCategory.boneFracture;
 
         return ModalityClassificationResult(
           suggestedCategory: category,
           confidence: prob.clamp(0.0, 1.0),
-          engineNote: 'تصنيف آلي عبر Modality-Router TFLite',
+          engineNote: 'تصنيف آلي ثنائي (عظام / صدر)',
         );
-      } catch (e) {
-        if (kDebugMode) {
-          debugPrint('Router inference error, falling back: $e');
-        }
-      }
+      } catch (_) {}
     }
 
-    // 2. التحليل الهندسي السريع كبديل آمن لحين إضافة xray_modality_router.tflite
-    return compute(_analyzeImageStructureIsolate, imageBytes);
+    return compute(_binaryHeuristicIsolate, imageBytes);
   }
 
-  static ModalityClassificationResult _analyzeImageStructureIsolate(
+  static ModalityClassificationResult _binaryHeuristicIsolate(
     Uint8List bytes,
   ) {
     final decoded = img.decodeImage(bytes);
     if (decoded == null) {
       return const ModalityClassificationResult(
         suggestedCategory: XrayCategory.boneFracture,
-        confidence: 0.75,
-        engineNote: 'تصنيف مبدئي (يرجى التأكيد من القائمة)',
+        confidence: 0.80,
+        engineNote: 'تصنيف مبدئي — قابل للتعديل من القائمة',
       );
     }
 
@@ -135,25 +122,19 @@ class ModalityClassifierService {
     final avgLum = sampleCount > 0 ? sumLum / sampleCount : 128.0;
     final darkRatio = sampleCount > 0 ? darkPixels / sampleCount : 0.5;
 
-    if (aspectRatio >= 1.45) {
-      return const ModalityClassificationResult(
-        suggestedCategory: XrayCategory.dental,
-        confidence: 0.84,
-        engineNote: 'تصنيف مبدئي (أبعاد بانورامية) — قابل للتعديل من القائمة',
-      );
-    } else if (aspectRatio >= 0.90 && avgLum > 92 && darkRatio < 0.36) {
+    if (aspectRatio >= 0.88 && avgLum > 92 && darkRatio < 0.36) {
       return const ModalityClassificationResult(
         suggestedCategory: XrayCategory.chest,
-        confidence: 0.87,
-        engineNote: 'تصنيف مبدئي (حقل رئوي عريض) — قابل للتعديل من القائمة',
-      );
-    } else {
-      return const ModalityClassificationResult(
-        suggestedCategory: XrayCategory.boneFracture,
-        confidence: 0.89,
-        engineNote: 'تصنيف مبدئي (هيكل عظمي / أطراف) — قابل للتعديل من القائمة',
+        confidence: 0.88,
+        engineNote: 'تصنيف مبدئي (حقل رئوي) — قابل للتعديل من القائمة',
       );
     }
+
+    return const ModalityClassificationResult(
+      suggestedCategory: XrayCategory.boneFracture,
+      confidence: 0.90,
+      engineNote: 'تصنيف مبدئي (عظام وأطراف) — قابل للتعديل من القائمة',
+    );
   }
 
   void dispose() {

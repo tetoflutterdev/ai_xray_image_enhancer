@@ -3,9 +3,6 @@ import 'package:flutter/material.dart';
 enum XrayCategory {
   boneFracture,
   chest,
-  tumor,
-  spine,
-  dental,
 }
 
 extension XrayCategoryExt on XrayCategory {
@@ -15,12 +12,6 @@ extension XrayCategoryExt on XrayCategory {
         return 'عظام وكسور (Orthopedics)';
       case XrayCategory.chest:
         return 'أشعة الصدر والرئتين (Chest)';
-      case XrayCategory.tumor:
-        return 'فحص الأورام والكتل (Oncology)';
-      case XrayCategory.spine:
-        return 'العمود الفقري والمفاصل (Spine)';
-      case XrayCategory.dental:
-        return 'أشعة الأسنان والفكين (Dental)';
     }
   }
 
@@ -30,27 +21,15 @@ extension XrayCategoryExt on XrayCategory {
         return 'عظام وكسور';
       case XrayCategory.chest:
         return 'أشعة صدر';
-      case XrayCategory.tumor:
-        return 'أورام وكتل';
-      case XrayCategory.spine:
-        return 'عمود فقري';
-      case XrayCategory.dental:
-        return 'أسنان';
     }
   }
 
   String get specialistModelName {
     switch (this) {
       case XrayCategory.boneFracture:
-        return 'YOLO11-Fracture Detector';
+        return 'FracAtlas-YOLO11n (Fracture & Dislocation)';
       case XrayCategory.chest:
         return 'DenseNet121-Chest (18 Pathologies)';
-      case XrayCategory.tumor:
-        return 'BTXRD-Oncology Lesion Detector';
-      case XrayCategory.spine:
-        return 'SpineNet-Alignment Analyzer';
-      case XrayCategory.dental:
-        return 'DentalPanoramic-YOLO';
     }
   }
 
@@ -60,12 +39,6 @@ extension XrayCategoryExt on XrayCategory {
         return Icons.healing;
       case XrayCategory.chest:
         return Icons.air;
-      case XrayCategory.tumor:
-        return Icons.biotech;
-      case XrayCategory.spine:
-        return Icons.accessibility_new;
-      case XrayCategory.dental:
-        return Icons.medical_services_outlined;
     }
   }
 
@@ -75,12 +48,6 @@ extension XrayCategoryExt on XrayCategory {
         return const Color(0xFF00D4FF);
       case XrayCategory.chest:
         return const Color(0xFF10B981);
-      case XrayCategory.tumor:
-        return const Color(0xFFFF5A5F);
-      case XrayCategory.spine:
-        return const Color(0xFFF59E0B);
-      case XrayCategory.dental:
-        return const Color(0xFFA78BFA);
     }
   }
 }
